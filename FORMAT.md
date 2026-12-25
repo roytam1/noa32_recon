@@ -1,8 +1,11 @@
 # ERISA Archive Format (`noa32c` 1.0c)
 
 This document describes the on-disk format produced and consumed by
-`noa32c.exe`. All multi-byte integer fields are little-endian. There is no
-alignment padding between fields or chunks.
+`noa32c.exe`. The EriSA compression and BSHF encryption algorithms are
+described in `ALGORITHMS.md`.
+
+All multi-byte integer fields are little-endian. There is no alignment
+padding between fields or chunks.
 
 ## Top-level layout
 
