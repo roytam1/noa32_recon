@@ -2,12 +2,17 @@
 
 This document describes the two data-transform layers used by `noa32c`:
 
-- **EriSA** — the LZ/context-adaptive arithmetic compressor.
+- **EriSA** — the LZ/context-adaptive arithmetic compressor (specifically
+  the **ERISA-N** variant used by the archiver).
 - **BSHF** — the password-based 32-byte block cipher.
 
 The container framing, directory records, checksums, and payload padding are
 described separately in `FORMAT.md`. Function names below refer to the
-reconstructed source in `noa32c_src/orig_code.c`.
+reconstructed source in `noa32c_src/orig_code.c`. Where useful, the matching
+classes/methods from the `erisalib` reference source are also named; see the
+cross-reference in §3. The reference library is a later snapshot than the
+`noa32c` binary (readme history through version 1.07e, 2005), but its
+ERISA-N, BSHF and archive core matches the reconstruction.
 
 ---
 
@@ -19,16 +24,26 @@ does not mix bits between blocks; each output block is a permutation of the
 bits of the corresponding plaintext block. Consequently, plaintext and
 ciphertext blocks always have the same number of set bits.
 
-Implementation functions:
+Implementation functions and their erisalib names:
 
-- `sub_412CB0` — derive/expand the key and initialize the cipher state.
-- `sub_404BF0` — compute the encryption permutation for one 32-byte block.
-- `sub_404CF0` — apply the inverse permutation when decrypting.
-- `sub_412E00` — buffer input bytes and emit encrypted blocks.
-- `sub_412E80` — pad/finalize the final partial block.
-- `sub_4117D0` — decrypt a source stream into output bytes.
+- `sub_412CB0` (`ERISAEncodeContext::PrepareToEncodeBSHFCode`) — derive/expand
+  the key and initialize the cipher state.
+- `sub_404BF0` (`ERIBshfBuffer::EncodeBuffer`) — compute the encryption
+  permutation for one 32-byte block.
+- `sub_404CF0` (`ERIBshfBuffer::DecodeBuffer`) — apply the inverse
+  permutation when decrypting.
+- `sub_412E00` (`ERISAEncodeContext::EncodeBSHFCodeBytes`) — buffer input
+  bytes and emit encrypted blocks.
+- `sub_412E80` (`ERISAEncodeContext::FinishBSHFCode`) — pad/finalize the
+  final partial block.
+- `sub_411680` (`ERISADecodeContext::PrepareToDecodeBSHFCode`) — derive the
+  key for decryption.
+- `sub_4117D0` (`ERISADecodeContext::DecodeBSHFCodeBytes`) — decrypt a
+  source stream into output bytes.
+- `sub_411AC0` / `sub_411BB0` (`ERISAEncodeContext::OutNBits` /
+  `Flushout`) — generic bit writer and flush used by the arithmetic coder.
 - `sub_411900` / `sub_411A50` / `sub_411A70` / `sub_411A90` — generic
-  buffered output stream and filter chaining used by both codecs.
+  buffered output stream and filter/stream chaining used by both codecs.
 
 ## 1.1 Password and key expansion
 
@@ -163,36 +178,58 @@ the encrypted payload and is not part of the cipher stream.
 
 # 2. EriSA Compression
 
-EriSA is a combined LZ/context model and adaptive arithmetic coder. It
-maintains:
+The archiver uses the **ERISA-N** variant of the library codec, selected by
+`PrepareToEncodeERISANCode()` with its default flags `efNemesis` (`0x0001`)
+and decoded by `PrepareToDecodeERISANCode()`. EriSA is a combined LZ/context
+model and adaptive arithmetic coder. It maintains:
 
-1. A 64 KiB sliding history window and a per-byte match table for finding
-   previous occurrences of a match.
+1. A 64 KiB sliding history window and a per-byte phrase lookup table for
+   finding previous occurrences of a phrase.
 2. A dynamic trie of context nodes (up to 2048 nodes, 1568 bytes each),
    selected from up to four preceding bytes. Each node contains an adaptive
    symbol-frequency model and a 128-entry child table.
-3. Three auxiliary adaptive frequency models for the match/run selector,
-   match length, and run length.
+3. Three auxiliary adaptive frequency models: phrase-index/selector
+   (`m_pPhraseIndexProb`, also used for run selector `0`), phrase length
+   (`m_pPhraseLenProb`), and run length (`m_pRunLenProb`).
 4. A 16-bit-range arithmetic coder with a carry-safe MSB-first bit writer.
 
 The encoder is initialized by `sub_412220(..., 1)` and called in input
-chunks through `sub_412570`; `sub_412C40` finalizes the arithmetic
-bitstream. The decoder state is initialized by `sub_410F40` and decoded by
-`sub_411260`.
+chunks through `sub_412570`; `sub_412C40` is `FinishERISACode`, which
+finalizes the arithmetic bitstream. The decoder state is initialized by
+`sub_410F40` and decoded by `sub_411260`.
+
+The ERISA-N encoding flags exposed by the library are:
+
+| Flag | Value | Meaning |
+| --- | ---: | --- |
+| `efSimple` | `0x0000` | No phrase search; literals only. |
+| `efNemesis` | `0x0001` | Enable phrase/LZ matches via the lookup table. |
+| `efRunLength` | `0x0002` | Enable run tokens repeating the previous byte. |
+| `efRLNemesis` | `0x0003` | Both phrase and run modes. |
+
+`noa32c` always passes `1` (`efNemesis`), so phrase matches are enabled and
+the run path is not used for compression; the decoder still understands
+selector value `0` for compatibility.
 
 ## 2.1 Adaptive frequency model node
 
-A 1568-byte model node (`sub_404970`) has this layout:
+A 1568-byte model node (`sub_404970`, `ERISA_PROB_MODEL::Initialize`) has
+this exact layout:
 
 | Offset | Size | Meaning |
 | ---: | ---: | --- |
-| `0` | 4 | `total_weight` (`uint32`) |
-| `4` | 4 | `entry_count` (`uint32`) |
-| `16` | `4 * 260` | Entry array: `{ uint16 weight; int16 symbol; }`, max 260 entries (the active set is `entry_count`, normally at most 257). |
-| `1056` | `4 * 128` | Child table: `{ uint16 counter; int16 child_index; }` for context-trie transitions. |
+| `0` | 4 | `total_weight` (`uint32`, `dwTotalCount`) |
+| `4` | 4 | `entry_count` (`uint32`, `dwSymbolSorts`) |
+| `8` | 8 | Reserved (`dwReserved[2]`) |
+| `16` | `4 * 257` | Symbol entries (`acsSymTable[0x101]`): `{ uint16 weight; int16 symbol; }`. |
+| `1044` | 12 | Reserved (`dwReserved2[3]`) |
+| `1056` | `4 * 128` | Child table (`acsSubModel[0x80]`): `{ uint16 counter; int16 child_index; }` for context-trie transitions. |
 
-Representative symbols are the 256 byte values `0..255`; symbol `-1`
-(`0xFFFF` as signed 16-bit) is the **escape/match marker**.
+The fixed constants are `ERISA_TOTAL_LIMIT = 0x2000`,
+`ERISA_SYMBOL_SORTS = 0x101`, `ERISA_SUB_SORT_MAX = 0x80`,
+`ERISA_PROB_SLOT_MAX = 0x800`, and `ERISA_ESC_CODE = -1`.
+Symbols are the 256 byte values `0..255`; `-1` (`0xFFFF` as signed
+16-bit) is the **escape/match marker**.
 
 Initial state produced by `sub_404970`:
 
@@ -201,43 +238,49 @@ Initial state produced by `sub_404970`:
 - `total_weight = 257`, `entry_count = 257`;
 - all 128 child slots initialized to `{counter=0, child=-1}`.
 
-The entry list is kept sorted in non-increasing weight order.
+The active entries are the first `entry_count` entries; the list is kept
+sorted in non-increasing weight order.
 
 ### Model operations
 
-- `sub_404AB0(model, symbol)` — linear search for a symbol; returns its
-  entry index or `-1`.
-- `sub_404A50(model, index)` — increment the entry's weight, bubble it
-  toward the front while the previous entry has a smaller weight,
-  increment `total_weight`, and halve all weights and all child counters
-  when `total_weight >= 0x2000` (`sub_404A00`):
-  `w = (w + 1) >> 1`, `total_weight` recomputed, child counters `>>= 1`.
-- `sub_404AE0(model, symbol)` — append a new symbol with weight `1`
-  (used when a symbol is first seen in a context node).
-- `sub_4049D0(model, symbol)` — estimated coding length in bits:
-  the smallest `k` such that `weight << k >= total_weight` (i.e.
-  `ceil(log2(total_weight / weight))`). It is used by the encoder's
-  match/literal cost heuristic.
+- `sub_404AB0(model, symbol)` (`FindSymbol`) — linear search for a symbol;
+  returns its entry index or `-1`.
+- `sub_404A50(model, index)` (`IncreaseSymbol`) — increment the entry's
+  weight, bubble it toward the front while the previous entry has a smaller
+  weight, increment `total_weight`, and halve all weights and all child
+  counters when `total_weight >= 0x2000` (`sub_404A00`,
+  `HalfOccuredCount`): `w = (w + 1) >> 1`, `total_weight` recomputed as the
+  sum, child counters `>>= 1`.
+- `sub_404AE0(model, symbol)` (`AddSymbol`) — append a new symbol at entry
+  `entry_count` with weight `1`, incrementing both `entry_count` and
+  `total_weight`.
+- `sub_4049D0(model, symbol)` (`AccumulateProb`) — estimated coding length
+  in bits: the smallest `k` such that `weight << k >= total_weight` (i.e.
+  `ceil(log2(total_weight / weight))`, zero when `weight >= total_weight`).
+  It is used by the encoder's match/literal cost heuristic.
 
 ## 2.2 Context state and dynamic context trie
 
-The context arena is a single allocation with:
+The context arena is a single allocation (`ERISA_PROB_BASE` plus 2048 work
+models) with:
 
 - header:
-  - `base[0]` = pointer to the node array (`base + 9776`),
-  - `base[1]` = next free node index (`0..2047`);
-- a root model at `base + 16` (a full 1568-byte node holding all byte
-  symbols plus escape);
-- a 2048-entry pointer table at `base + 1584` initialized with the node
-  addresses;
-- up to 2048 nodes of 1568 bytes each, starting at `base + 9776`.
+  - `base[0]` (`ptrProbWork`) = pointer to the node array (`base + 9776`),
+  - `base[1]` (`dwWorkUsed`) = next free work-node index (`0..2047`;
+    reaches `2048` when full),
+  - `base[2..3]` reserved;
+- a root model (`epmBaseModel`) at `base + 16` (a full 1568-byte node
+  holding all byte symbols plus escape);
+- a 2048-entry pointer table (`ptrProbIndex`) at `base + 1584` initialized
+  with the node addresses `work_node + 1568 * i`;
+- up to 2048 work nodes of 1568 bytes each, starting at `base + 9776`.
 
 ### History ring and context path
 
-The encoder keeps the last four input bytes in a 4-byte ring (`this+64`,
-write index `this+68`). Context lookup descends from the root using the
-most recent byte first and the shift table `byte_423270` =
-`{1, 3, 4, 5}`:
+The encoder keeps the last four bytes in a 4-byte ring (`m_bytLastSymbol` at
+`this+64`, next write index `m_iLastSymbol` at `this+68`). Context lookup
+descends from the root using the most recent byte first and the shift table
+`byte_423270` (`ERISA_PROB_BASE::m_nShiftCount`) = `{1, 3, 4, 5}`:
 
 ```
 depth 0: index = prev_byte[0] >> 1    (7-bit value)
@@ -267,104 +310,130 @@ This yields the deepest existing context node `node` and its depth
 
 ### Creating child context nodes
 
-After encoding a literal byte, child-slot counters along the new history
-path are updated. For the child slot at index
-`current_byte >> shifts[depth]`, the 16-bit counter is incremented. If it
-reaches the threshold for the current depth (`dword_423280` =
-`{1, 8, 16, 32}` for depths `0..3`) and fewer than 2048 nodes exist:
+After encoding a **literal** byte, let `depth` be the depth of the deepest
+context node found for the pre-byte history (0..4). If `depth < 4` and fewer
+than 2048 work nodes exist, the deepest node's child slot at index
+`current_byte >> shifts[depth]` has its 16-bit counter incremented. Only that
+one slot is updated for the literal.
 
-1. Walk from the root along the current history path using the same shift
-   table to find the first missing child slot.
-2. Allocate the next node index and link it into that slot.
-3. Seed the new node's symbol model from the current deepest context
-   node's model:
+If the incremented counter reaches `m_nNewProbLimit[depth]` (`dword_423280`
+= `{1, 8, 16, 32}` for depths `0..3`):
+
+1. Walk from the root along the updated history path (which now includes
+   `current_byte` as the most recent byte), using the same shift table, to
+   find the first missing child slot. If all slots through `depth` already
+   exist, no node is allocated.
+2. Otherwise, allocate the next work-node index and write it into that
+   first missing slot (`child_index` is the new node index).
+3. Seed the new node's symbol model from the deepest context node's model
+   (`parent`, the node used to code the literal):
    - copy each entry with `weight >> 4 != 0` and `symbol != -1`,
      giving it weight `weight >> 4`;
-   - add the escape symbol `-1` with weight `1`;
-   - sum weights for the new `total_weight` and set `entry_count`;
+   - append the escape symbol `-1` with weight `1`;
+   - set `total_weight` to the sum of the copied weights plus 1, and
+     `entry_count` to the number of copied entries plus 1;
    - initialize all child slots to `{counter=0, child=-1}`.
 
 Thus frequent symbols propagate into deeper contexts at 1/16 weight, while
 rare symbols must be re-learned in the child context. Context creation is
-disabled once the arena has 2048 nodes or at depth 4.
+disabled once 2048 work nodes have been allocated or at depth 4.
 
 ## 2.3 Sliding window and match finder
 
-State fields (`this` is the encoder object):
+Initial state after `sub_412220` / `sub_410F40`: the 64 KiB window and the
+256-entry lookup table are zero-filled, `m_nNemesisIndex` is 0, the 4-byte
+history ring is all zero with write index 0, and the context arena has only
+the root model. Because the previous-byte lookup wraps, the initial
+`previous_byte` is `window[0xFFFF] = 0`.
+
+State fields (`this` is the context object):
 
 - `+64..67`: 4-byte history ring.
 - `+68`: history ring write index (`0..3`).
-- `+72`: arena pointer.
-- `+76`: mode flags; the archive encoder uses `1`:
-  - bit 0 (`1`) enables LZ match search;
-  - bit 1 (`2`) enables the optional byte-run path (not enabled by
-    `noa32c`'s archive encoder, though the decoder and helper code support
-    it).
-- `+80`: 64 KiB circular window (`uint8_t[65536]`).
-- `+84`: next window position (only low 16 bits are used for addressing).
-- `+88`: match bucket table (`256 * 1028` bytes).
-- `+92`: adaptive model for match length.
-- `+96`: adaptive model for selector/rank.
-- `+100`: adaptive model for run length (when optional run mode is enabled).
+- `+72`: context arena pointer.
+- `+76`: ERISA-N flags (`m_dwERISAFlags`); the archive encoder passes `1`:
+  - bit 0 (`efNemesis`, `1`) enables phrase/LZ match search;
+  - bit 1 (`efRunLength`, `2`) enables the optional run path (not enabled
+    by `noa32c`'s archive encoder; `efSimple=0`, `efRLNemesis=3`).
+- `+80`: 64 KiB circular window (`m_pNemesisBuf`, `uint8_t[65536]`).
+- `+84`: next window position (`m_nNemesisIndex`, low 16 bits used for
+  addressing).
+- `+88`: phrase lookup table (`m_pNemesisLookup`, 256 buckets of 1028
+  bytes each = `0x40400` bytes).
+- `+92`: adaptive model for phrase/match length (`m_pPhraseLenProb`).
+- `+96`: adaptive model for phrase index/selector (`m_pPhraseIndexProb`).
+- `+100`: adaptive model for run length (`m_pRunLenProb`).
 
-### Match bucket table
+### Phrase lookup table
 
-The match table is indexed by the **previous output byte**:
+The lookup table is indexed by the **previous output byte**:
 
 ```
 bucket_base = table + 1028 * previous_byte
 ```
 
-Each 1028-byte bucket contains:
+Each 1028-byte bucket (`ERISAN_PHRASE_LOOKUP`) contains:
 
-- a count/write byte at bucket offset 0 (stored in the low byte of a
-  dword; 0 means the next/previous slot index wraps);
-- 256 `uint32` positions at offsets 4..1027.
+- `first` at bucket offset 0: a 32-bit ring write index, effectively
+  `0..255` (only the low byte is used and incremented modulo 256);
+- 256 32-bit entries `index[0..255]` at offsets 4..1027, storing 16-bit
+  window positions (`m_nNemesisIndex` values) as dwords.
 
-When a byte is written to the window at position `p`, position `p` is
-inserted into the bucket for that byte value; the window stores the byte at
-`window[p]`, and the next position becomes `p + 1` (with 16-bit wrap for
-lookups). Bucket entries therefore hold positions of bytes equal to the
-bucket's byte; the match search starts comparing at `candidate + 1`
-against the current input.
+The bucket for a byte stores the positions where that byte was written into
+the window. When byte `b` is written to `window[p]` at position `p`, `p` is
+placed in the bucket for `b` at `index[first]`, and `first` advances by one
+modulo 256; `p` then becomes `(p + 1) & 0xFFFF`. The table was zero-filled
+at startup, so unused slots initially contain position 0.
 
 ### Finding matches
 
-For each position with at least two remaining input bytes:
+For each input position (while encoded bytes remain), with `previous_byte =
+window[(pos - 1) & 0xFFFF]`:
 
-1. Look up the bucket for `previous_byte = window[(pos - 1) & 0xFFFF]`.
-2. Scan candidates newest-to-oldest, up to 255 candidates (rank 1 is the
-   newest). For each candidate position `cand`:
-   - compare `input[0..]` against `window[cand + 1 ..]`;
-   - limit the match length to `min(255, remaining_input, pos - cand - 1)`,
-     so the match never overlaps the current position;
-   - keep the longest match (strictly longer replaces previous); record its
-     length `len` and candidate rank `rank` (`1..255`).
-3. A match is considered only when `len >= 2`.
-4. When the optional run mode is enabled, a run of up to 255 equal bytes is
-   also measured; `len`/`rank=0` is used for a run token.
+1. Look up the bucket for `previous_byte`.
+2. Scan candidates newest-to-oldest, up to 255 candidates: rank `i = 1..255`
+   selects `cand = bucket.index[(bucket.first - i) & 0xFF]`. Because stale
+   slots may have been overwritten in the ring, stop immediately if
+   `window[cand] != previous_byte`.
+   - Compare `input[0..]` against `window[cand + 1 ..]`.
+   - Limit the match length to `min(255, remaining_input, (pos - cand - 1)
+     & 0xFFFF)`, so the match never overlaps the current position.
+   - Keep the longest match (strictly longer replaces the previous one);
+     record its length `len` and candidate rank `rank` (`1..255`).
+3. A phrase match is considered only when `len >= 2`.
+4. When `efRunLength` is enabled, the encoder also measures a run of up to
+   255 input bytes equal to `previous_byte`; selector `0` denotes that run
+   and its length is coded instead of a phrase match length.
+
+`noa32c` enables only `efNemesis`, so steps 1–3 are active and run tokens
+are not generated.
 
 ### Cost decision
 
 The encoder compares estimated coding costs before choosing between a
-match/run token and one literal:
+phrase/run token and one literal. Costs are `AccumulateProb` bit estimates
+(`ceil(log2(T/F))`), not exact arithmetic-code lengths:
 
-- `escape_cost = bit_cost(context_node, -1)`;
-  if the context node is not the root, this includes
-  `bit_cost(root, -1)` as a second escape.
-- Match cost:
-  `escape_cost + bit_cost(selector_model, rank) + bit_cost(matchlen_model, len)`.
+- `escape_cost = bit_cost(current_context_node, -1)`; if the context node
+  is not the root, add `bit_cost(root, -1)` as a second escape.
+- Phrase/match cost:
+  `escape_cost + bit_cost(phrase_index_model, rank) + bit_cost(phrase_len_model, len)`.
 - Run cost (if enabled):
-  `escape_cost + bit_cost(selector_model, 0) + bit_cost(runlen_model, run_len)`.
-- To estimate the cost of coding `len` bytes literally, the encoder walks
-  the context trie while simulating the history updates for those bytes,
-  summing escape/root/symbol bit costs (`v87`).
+  `escape_cost + bit_cost(phrase_index_model, 0) + bit_cost(run_len_model, run_len)`.
+- To estimate literal cost, the encoder copies the history ring and walks
+  the context trie while simulating the history updates for `len` bytes,
+  summing symbol costs or escape+root-symbol costs (`v87` in the
+  reconstruction).
 
-For the CLI encoder, the chosen token is:
+Selection in `ERISAEncodeContext::EncodeERISANCodeBytes`:
 
-- **match/run** if `literal_cost >= match_cost` (ties favor the match);
-  run is selected over match if its cost is no larger.
-- **literal** otherwise, advancing one input byte.
+- If no candidate reaches length 2, emit a literal.
+- Otherwise compare literal cost with token cost:
+  - if `literal_cost >= token_cost`, choose the token (ties favor the
+    token);
+  - when both match and run costs exist, run wins if
+    `run_cost <= match_cost`;
+  - otherwise emit one literal and advance one input byte.
 
 ## 2.4 Token encoding
 
@@ -379,65 +448,102 @@ For the current literal byte `b`:
 2. If found, encode `b` using `node`'s model and update that model.
 3. If not found:
    - encode the escape symbol `-1` using `node`'s model and update it;
-   - encode `b` using the root model and update the root model;
-   - append `b` to `node`'s model with weight `1`.
-4. Update the window, history ring, byte buckets, and the context-trie
-   child counter/child-node logic as described in §2.2.
+   - encode `b` using the root model and update the root model (the root
+     always contains every byte symbol);
+   - append `b` to `node`'s model with weight `1` (`AddSymbol`, which also
+     increments `node`'s total weight and entry count).
+4. Update the window, lookup buckets, and history ring for `b`, then update
+   the context-trie child counter/child-node logic described in §2.2.
 
-### Match/run token
+### Phrase/run token
 
-If `rank != 0` (match) or `rank == 0` (run):
+For a phrase match (`rank != 0`) or run (`rank == 0`):
 
 1. Encode escape `-1` using the current context node model.
 2. If the current node is not the root, encode escape `-1` using the root
    model as well.
-3. Encode `rank` (`0..255`: `0` means run, `1..255` means match candidate
-   rank) using the selector model.
-4. If `rank != 0`, encode `len` using the match-length model; otherwise
-   encode `run_len` using the run-length model.
-5. Copy the matched/run bytes into the window/history and update the byte
-   buckets for every byte. The context symbol models are not updated for
-   matched bytes (only the history/window/bucket state advances).
+3. Encode `rank` (`0..255`: `0` means run, `1..255` means phrase candidate
+   rank) using `m_pPhraseIndexProb`.
+4. If `rank != 0`, encode `len` using `m_pPhraseLenProb`; otherwise encode
+   `run_len` using `m_pRunLenProb`.
+5. Copy the matched/run bytes into the window, lookup buckets, and history
+   ring for every byte. The context symbol models and context-trie child
+   counters are **not** updated for matched/run bytes; only the history
+   state advances.
 
 ## 2.5 Arithmetic/range coder and bitstream
 
-The interval coder is implemented by `sub_412360` (find symbol's entry
-index and cumulative weight, then encode and increment the model) and
-`sub_4123B0` (update interval, renormalize, and update the model). The
-decoder mirrors this in `sub_4110B0` / `sub_411080`.
+The interval coder is implemented by `sub_412360`
+(`ERISAEncodeContext::EncodeERISACodeSymbol`) and `sub_4123B0`
+(`EncodeERISACodeIndex`). The decoder mirrors this in `sub_4110B0`
+(`DecodeERISACodeIndex`) and `sub_411080` (`DecodeERISACode`).
 
 For a model with total weight `T`, selected entry frequency `F`, cumulative
 weight `C` of all entries before the selected entry, current interval
-`range = R`, and low accumulator `L`:
+`range = R`, and low accumulator `L` (both `R` and `L` are 16-bit values
+held in 32-bit registers):
 
 ```c
+/* Both updates use the old R. */
 L = L + (R * C + T - 1) / T;   /* ceil(R*C/T) */
 R = (R * F) / T;               /* floor(R*F/T) */
 ```
 
-The decoder computes the scaled code value and finds the entry whose
-cumulative interval contains it, then performs the inverse update:
+The multiplication operands fit in 32 bits because `R <= 0xFFFF` and
+`T <= 0x2000` (`ERISA_TOTAL_LIMIT`).
+
+The decoder first computes and finds the entry:
 
 ```c
 scaled = (code * T) / R;        /* R is previous range */
-code   = code - (R * C + T - 1) / T;
-R      = (R * F) / T;
 ```
 
-Both sides then renormalize while the top bit of `R` (`0x8000`) is zero:
-shift `R` left by one, shift `L`/`code` left by one, and exchange the next
-bit with the bitstream.
+If `scaled >= 0x2000` or no entry interval contains `scaled`, decoding
+fails (`-1`). Otherwise, with `C` and `F` of that entry:
 
-Encoder state details:
+```c
+code = code - (R * C + T - 1) / T;
+R    = (R * F) / T;
+```
 
-- initial `low = 0`, `range = 0xFFFF`;
-- deferred carry/pending-bit state is maintained in fields at `+56` and
-  `+60`; `sub_4123B0` propagates carries and emits bits through the bit
-  writer;
-- at flush, `sub_412C40` emits any pending bits, writes the final 16-bit
-  state words, and flushes the bit writer.
+After the interval update, both sides renormalize while the top bit of `R`
+(`0x8000`) is zero. Each step shifts `R` and `L`/`code` left by one and
+brings in one bit from the bitstream (encoder) or shifts in the next
+read bit (decoder).
 
-Bit writer (`sub_411AC0` / `sub_411BB0`):
+Encoder state details (`ERISAEncodeContext`):
+
+- `m_dwCodeRegister` at `+48` is `L`, `m_dwAugendRegister` at `+52` is
+  `R`; initial values `L = 0`, `R = 0xFFFF`;
+- `m_dwCodeBuffer` at `+56` holds deferred carry bits and
+  `m_dwBitBufferCount` at `+60` holds the count of pending bits; the count
+  starts at `-1`;
+- before renormalization, if `L & 0x10000`, the carry counter is
+  incremented; if it overflows, the encoder emits `1`, decrements the
+  pending-bit count, emits that many `0` bits (in chunks of at most 16),
+  and clears the carry bit;
+- during renormalization, when the shifted carry bit is set the pending
+  count is incremented; otherwise, if pending count is `>= 0`, the encoder
+  emits `0` followed by that many `1` bits (again chunks of at most 16) and
+  resets the counter to 0;
+- after renormalization `L` and the carry modifier are masked to 16 bits,
+  and `sub_4123B0` calls `IncreaseSymbol` on the model;
+- at flush, `sub_412C40` (`FinishERISACode`) emits any pending bits, then
+  writes `m_dwCodeBuffer << 16` as 16 bits and `m_dwCodeRegister << 16` as
+  16 bits, and calls the bit writer flush `sub_411BB0`.
+
+Decoder state details (`ERISADecodeContext`):
+
+- initialize by reading 32 bits into the code register (`sub_4109D0`),
+  `range = 0xFFFF`, and missing-bit counter = 0;
+- on renormalization, a stream bit of 1 is represented by `GetABit`
+  returning `-1`, a bit of 0 by `0`; end-of-input returns `1`, which is
+  treated as a zero bit and increments the missing-bit counter; after 256
+  missing bits the decoder fails;
+- at the end of each symbol update, the code register is masked to 16 bits
+  (`code &= 0xFFFF`).
+
+Bit writer (`sub_411AC0` / `sub_411BB0`, `OutNBits` / `Flushout`):
 
 - bits are packed **MSB-first** into a 32-bit accumulator;
 - complete 32-bit words are written most-significant byte first
@@ -449,9 +555,9 @@ Bit writer (`sub_411AC0` / `sub_411BB0`):
 The resulting EriSA stream has no separate magic or length header; it is a
 word-aligned arithmetic bitstream (length multiple of 4 bytes). Streams
 produced by this encoder begin with 16 zero bits followed by the coded
-bits. The outer archive entry's `data_size` tells the decoder how many
-plaintext bytes to produce; `sub_411260` stops after that or on a range
-decoder error.
+bits (observed in forced `/r /erisa` outputs). The outer archive entry's
+`data_size` tells the decoder how many plaintext bytes to produce;
+`sub_411260` stops after that or on a range decoder error.
 
 For the combined EriSA+BSHF mode, the EriSA bitstream is the input to the
 BSHF block cipher; the compressed stream is padded from its own end to a
@@ -459,24 +565,37 @@ BSHF block cipher; the compressed stream is padded from its own end to a
 
 ## 2.6 Decoder summary
 
-`sub_411260` mirrors the encoder:
+`sub_411260` (`ERISADecodeContext::DecodeERISANCodeBytes`) mirrors the
+encoder:
 
-1. Build the context node path from the shared history ring and shifts
+1. If a phrase/run copy is pending (`m_nNemesisLeft > 0`), emit that many
+   bytes first: for a run (`m_nNemesisNext == -1`) repeat the previous
+   byte; for a phrase copy advance through the 64 KiB window starting at
+   the stored source position (`m_nNemesisNext`, already incremented past
+   the matching previous-byte slot). Update history ring, window, and
+   lookup buckets for each copied byte; skip context model/trie updates.
+2. Build the context node path from the shared history ring and shifts
    `{1,3,4,5}`.
-2. Decode a symbol from the current context node with `sub_411080` /
-   `sub_4110B0`.
-3. On escape `-1`:
-   - if not at the root, decode from the root model;
-     - a byte symbol means a literal fallback; add it to the current
-       context node and output it;
-     - another `-1` means a match/run token: decode selector `0..255`;
-       decode the length from the match-length model (selector nonzero)
-       or the run-length model (selector zero). For a match, selector is
-       the bucket rank locating the source window position, and the
-       decoded bytes are copied from the window. Selector zero denotes
-       the optional run form.
-4. Decode output bytes, update the window, buckets, history ring, and
-   context-trie child counters exactly as the encoder does.
+3. Decode a model index with `sub_4110B0`. If the entry is not the escape
+   symbol, `sub_404A50` updates the model, and the byte is emitted as a
+   literal (step 5).
+4. On escape `-1` in a non-root node:
+   - decode from the root model;
+   - a byte symbol means a literal fallback: append it to the current
+     context node (`AddSymbol`, weight 1), then emit it;
+   - another `-1` means a phrase/run token.
+   On escape `-1` in the root node, it is directly a phrase/run token.
+5. For a token:
+   - decode the phrase index with `sub_411080` on
+     `m_pPhraseIndexProb` (a decoded escape/error returns without output);
+   - decode length with `m_pPhraseLenProb` if index is nonzero, or
+     `m_pRunLenProb` if index is 0;
+   - source the copy from the lookup bucket for the previous byte:
+     `bucket.index[(first - index) & 0xFF] + 1` (wrapped 16-bit), or
+     repeat the previous byte for run index 0.
+6. Literal output updates the window, lookup buckets, history ring, and
+   context-trie child counters exactly as the encoder does. Phrase/run
+   output updates only the window, buckets, and history ring.
 
 The checksum trailer is outside EriSA: it is the 4-byte rotating XOR over
 the original plaintext and is appended by the archive layer after the
@@ -486,13 +605,48 @@ compressed/encrypted payload.
 
 # 3. Function cross-reference
 
-| Area | Encoder | Decoder | Support |
-| --- | --- | --- | --- |
-| EriSA init | `sub_412220` | `sub_410F40` | `sub_411900` buffer |
-| EriSA main | `sub_412570` | `sub_411260` | — |
-| EriSA flush | `sub_412C40` | — | `sub_411BB0` bit flush |
-| Model init/update | `sub_404970`, `sub_404A50`, `sub_404A00`, `sub_404AE0` | same | `sub_404AB0` search, `sub_4049D0` cost |
-| Symbol arithmetic coding | `sub_412360`, `sub_4123B0` | `sub_411080`, `sub_4110B0` | `sub_411AC0` bit writer |
-| BSHF init | `sub_412CB0` | `sub_411680` | `sub_404B90` context |
-| BSHF block | `sub_404BF0` (`sub_412E00`) | `sub_404CF0` (`sub_4117D0`) | `sub_412E80` flush |
-| Stream chaining | `sub_411A50`, `sub_411A70`, `sub_411A90` | — | — |
+| Area | Reconstructed function | erisalib original |
+| --- | --- | --- |
+| EriSA-N init | `sub_412220` | `ERISAEncodeContext::PrepareToEncodeERISANCode` |
+| EriSA-N decoder init | `sub_410F40` | `ERISADecodeContext::PrepareToDecodeERISANCode` |
+| EriSA-N encode | `sub_412570` | `ERISAEncodeContext::EncodeERISANCodeBytes` |
+| EriSA-N decode | `sub_411260` | `ERISADecodeContext::DecodeERISANCodeBytes` |
+| EriSA finish | `sub_412C40` | `ERISAEncodeContext::FinishERISACode` |
+| Model init | `sub_404970` | `ERISA_PROB_MODEL::Initialize` |
+| Model symbol search | `sub_404AB0` | `ERISA_PROB_MODEL::FindSymbol` |
+| Model symbol add | `sub_404AE0` | `ERISA_PROB_MODEL::AddSymbol` |
+| Model increment/sort | `sub_404A50` | `ERISA_PROB_MODEL::IncreaseSymbol` |
+| Model halving | `sub_404A00` | `ERISA_PROB_MODEL::HalfOccuredCount` |
+| Model bit cost | `sub_4049D0` | `ERISA_PROB_MODEL::AccumulateProb` |
+| Encode symbol/index | `sub_412360`, `sub_4123B0` | `EncodeERISACodeSymbol`, `EncodeERISACodeIndex` |
+| Decode symbol/index | `sub_411080`, `sub_4110B0` | `DecodeERISACode`, `DecodeERISACodeIndex` |
+| Bit writer/flush | `sub_411AC0`, `sub_411BB0` | `ERISAEncodeContext::OutNBits`, `Flushout` |
+| BSHF buffer object | `sub_404B90`, `sub_404BF0`, `sub_404CF0` | `ERIBshfBuffer` ctor, `EncodeBuffer`, `DecodeBuffer` |
+| BSHF encoder setup | `sub_412CB0` | `ERISAEncodeContext::PrepareToEncodeBSHFCode` |
+| BSHF encode stream/finish | `sub_412E00`, `sub_412E80` | `EncodeBSHFCodeBytes`, `FinishBSHFCode` |
+| BSHF decoder setup | `sub_411680` | `ERISADecodeContext::PrepareToDecodeBSHFCode` |
+| BSHF decode stream | `sub_4117D0` | `ERISADecodeContext::DecodeBSHFCodeBytes` |
+| Stream chaining | `sub_411A50`, `sub_411A70`, `sub_411A90` | attach/output/input forwarding |
+| EMC file header open | `sub_409C00` | `EMCFile::Open` |
+| EMC record descend/ascend | `sub_409F80`, `sub_40A110` | `EMCFile::DescendRecord`, `AscendRecord` |
+| Archive open | `sub_40BA00` | `ERISAArchive::Open` |
+| Directory entry write/load | `sub_40C780`, `sub_40C880` | `WriteinDirectoryEntry`, `LoadDirectoryEntry` |
+| File descend/ascend | `sub_40BCF0`, `sub_40C340` | `DescendFile`, `AscendFile` |
+| Directory descend/ascend | `sub_40BBC0`, `sub_40BC90` | `DescendDirectory`, `AscendDirectory` |
+
+Notes on reference-version differences (the reconstruction follows the
+original `noa32c` binary):
+
+- The 2003+ erisalib decoder has a persistent `m_nFlagEOF` and the encoder
+  has `EncodeERISANCodeEOF`, emitting an extra escape in the selector model.
+  `noa32c` archive streams never call `EncodeERISANCodeEOF`; the reconstructed
+  decoder stops cleanly on the selector escape/error without a persistent
+  flag.
+- The 2003 erisalib `EDescription` writer emits a declaration and entity
+  escapes; `noa32c` uses the legacy list format without a declaration and
+  with backslash escapes (`\\`, `\xNN`). The reconstruction follows the
+  binary's legacy format.
+- The erisalib reference also contains ERINA/Huffman, gamma, and image/sound
+  codecs; `noa32c`'s archive CLI uses only the ERISA-N and BSHF paths above.
+- The original BSHF final pad used uninitialized stack bytes; the
+  reconstruction uses deterministic zero padding as described in §1.3.

@@ -64,3 +64,17 @@ reconstruction deterministically zero-fills that padding; the resulting
 archives are valid and cross-extract correctly, but the final encrypted
 padding block can differ from a particular original run. All other tested
 archive formats are byte-for-byte identical.
+
+## Reference library and documentation
+
+The `erisalib/` tree in the repository root is original reference material
+(ERISA-Library headers, C++/assembly sources, docs and prebuilt libraries).
+It is not compiled or linked by this reconstruction and its source is not
+copied into `noa32c_src`; the standalone C89 implementation remains the
+buildable source. The reference was used to audit the reconstruction:
+
+- `../FORMAT.md` documents the ERISA archive container and list-file format.
+- `../ALGORITHMS.md` documents the ERISA-N codec, arithmetic coder and BSHF
+  cipher, with mappings to the original `erisalib` class/method names.
+- `../ERISALIB.md` summarizes the audit, confirmed behavior, and version
+  differences between the reference snapshot and the original binary.
