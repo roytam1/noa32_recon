@@ -7,7 +7,7 @@ OBJS = orig_code.o orig_image.o runtime.o
 
 all: noa32c_rebuilt.exe
 
-%.o: %.c compat.h orig_globals.h orig_protos.h
+%.o: %.c compat.h orig_globals.h orig_protos.h english_messages.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 noa32c_rebuilt.exe: $(OBJS)

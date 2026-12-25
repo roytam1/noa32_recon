@@ -256,4 +256,119 @@
 #define word_42F9D8 (*(unsigned short *)0x5000c9d8u)
 #define word_42F9DC ((unsigned short *)0x5000c9dcu)
 
+/* Replace the original Japanese user-visible messages with the English
+   translations copied into the mapped English message buffer at startup. */
+#include "english_messages.h"
+
+#undef off_427040
+#define off_427040 ((char *)EN_MSG_BANNER_ADDR)
+#undef off_427044
+#define off_427044 ((char *)EN_MSG_HELP_ADDR)
+#undef unk_427488
+#define unk_427488 (*(unsigned char *)EN_MSG_INPUT_FILENAME_ADDR)
+#undef unk_4274B0
+#define unk_4274B0 (*(unsigned char *)EN_MSG_OUTPUT_FILENAME_ADDR)
+#undef unk_4274D8
+#define unk_4274D8 (*(unsigned char *)EN_MSG_INVALID_USAGE_ADDR)
+#undef byte_427554
+#define byte_427554 (*(char *)EN_MSG_FILE_LIST_WRITE_FAIL_ADDR)
+#undef byte_427580
+#define byte_427580 (*(char *)EN_MSG_ARCHIVE_HEADER_WRITE_FAIL_ADDR)
+#undef aS_10
+#define aS_10 ((char *)EN_MSG_READ_FILE_FAIL_ADDR)
+#undef aS
+#define aS ((char *)EN_MSG_OPEN_FILE_FAIL_ADDR)
+#undef byte_4275FC
+#define byte_4275FC (*(char *)EN_MSG_ARCHIVE_OPEN_FAIL_ADDR)
+#undef byte_42762C
+#define byte_42762C (*(char *)EN_MSG_LIST_READ_FAIL_ADDR)
+#undef aS_0
+#define aS_0 ((char *)EN_MSG_FILE_OPEN_FAIL_ADDR)
+#undef asc_42768C
+#define asc_42768C ((char *)EN_MSG_FILE_OP_INTERRUPTED_ADDR)
+#undef aS_4
+#define aS_4 ((char *)EN_MSG_ADD_ENTRY_FAIL_ADDR)
+#undef aS_3
+#define aS_3 ((char *)EN_MSG_CREATE_DIR_FAIL_ADDR)
+#undef aS_2
+#define aS_2 ((char *)EN_MSG_WRITE_DONE_TIME_ADDR)
+#undef aS_9
+#define aS_9 ((char *)EN_MSG_WRITE_DONE_BYTES_ADDR)
+#undef aS_1
+#define aS_1 ((char *)EN_MSG_WRITE_IN_PROGRESS_ADDR)
+#undef byte_427788
+#define byte_427788 (*(char *)EN_MSG_PASSWORD_INCORRECT_ADDR)
+#undef aS_8
+#define aS_8 ((char *)EN_MSG_FILE_CORRUPT_ADDR)
+#undef asc_4277D8
+#define asc_4277D8 ((char *)EN_MSG_FILE_WRITE_INTERRUPTED_ADDR)
+#undef aS_7
+#define aS_7 ((char *)EN_MSG_FILE_OPEN_FAIL_NL_ADDR)
+#undef aS_6
+#define aS_6 ((char *)EN_MSG_SUBDIR_OPEN_FAIL_ADDR)
+#undef aS_5
+#define aS_5 ((char *)EN_MSG_WRITE_IN_PROGRESS2_ADDR)
+#undef Caption
+#define Caption (*(char *)EN_MSG_EXCEPTION_CAPTION_ADDR)
+#undef byte_427A74
+#define byte_427A74 (*(char *)EN_MSG_EXCEPTION_CAPTION_ADDR)
+#undef unk_427AAC
+#define unk_427AAC (*(unsigned char *)EN_MSG_SAVE_LOG_TITLE_ADDR)
+#undef byte_427AC4
+#define byte_427AC4 ((unsigned char *)EN_MSG_CODE_DUMP_ADDR)
+#undef byte_427AE4
+#define byte_427AE4 ((unsigned char *)EN_MSG_STACK_DUMP_ADDR)
+#undef byte_427B04
+#define byte_427B04 ((unsigned char *)EN_MSG_DATA_DUMP_ADDR)
+#undef byte_427B18
+#define byte_427B18 (*(char *)EN_MSG_EXCEPTION_CAPTION_ADDR)
+#undef Text
+#define Text (*(char *)EN_MSG_LOG_SAVED_PROMPT_ADDR)
+#undef OutputString
+#define OutputString ((char *)EN_MSG_OUTPUT_STRING_ADDR)
+#undef unk_427D6C
+#define unk_427D6C (*(unsigned char *)EN_MSG_MEMORY_LIMIT_ADDR)
+#undef unk_427F34
+#define unk_427F34 (*(unsigned char *)EN_MSG_FILE_HEADER_WRITE_FAIL_ADDR)
+#undef unk_427F60
+#define unk_427F60 (*(unsigned char *)EN_MSG_FILE_HEADER_READ_FAIL_ADDR)
+#undef unk_427F8C
+#define unk_427F8C (*(unsigned char *)EN_MSG_INVALID_FILE_HEADER_ADDR)
+#undef byte_423388
+#define byte_423388 (*(char *)EN_MSG_BREAKPOINT_EXCEPTION_ADDR)
+#undef byte_4233D0
+#define byte_4233D0 (*(char *)EN_MSG_PROGRAM_EXCEPTION_ADDR)
+#undef byte_423550
+#define byte_423550 (*(char *)EN_MSG_EXCEPTION_LOG_ADDR)
+#undef unk_428080
+#define unk_428080 (*(unsigned char *)EN_MSG_ERI_HEADER_READ_FAIL_ADDR)
+#undef unk_4280AC
+#define unk_4280AC (*(unsigned char *)EN_MSG_ERI_VERSION_INVALID_ADDR)
+#undef unk_428118
+#define unk_428118 (*(unsigned char *)EN_MSG_IMAGE_HEADER_NOT_FOUND_ADDR)
+#undef unk_4283B4
+#define unk_4283B4 (*(unsigned char *)EN_MSG_WARN_READNEXTDATA_ADDR)
+#undef unk_428404
+#define unk_428404 (*(unsigned char *)EN_MSG_WARN_WRITENEXTDATA_ADDR)
+#undef unk_42849C
+#define unk_42849C (*(unsigned char *)EN_MSG_XML_ERR_CLOSING_TAG_ADDR)
+#undef unk_4284F4
+#define unk_4284F4 (*(unsigned char *)EN_MSG_XML_ERR_SLASH_ADDR)
+#undef unk_42852C
+#define unk_42852C (*(unsigned char *)EN_MSG_XML_ERR_ATTR_ADDR)
+#undef unk_428568
+#define unk_428568 (*(unsigned char *)EN_MSG_XML_ERR_CHARCODE_ADDR)
+#undef unk_4285B0
+#define unk_4285B0 (*(unsigned char *)EN_MSG_XML_ERR_SEMICOLON_ADDR)
+#undef unk_4285F8
+#define unk_4285F8 (*(unsigned char *)EN_MSG_XML_ERR_SPECIAL_CHAR_ADDR)
+#undef unk_428644
+#define unk_428644 (*(unsigned char *)EN_MSG_XML_ERR_AMP_ADDR)
+#undef unk_428688
+#define unk_428688 (*(unsigned char *)EN_MSG_XML_ERR_MISSING_BRACKET_ADDR)
+#undef unk_428728
+#define unk_428728 (*(unsigned char *)EN_MSG_INVALID_ENCODING_1_ADDR)
+#undef unk_428760
+#define unk_428760 (*(unsigned char *)EN_MSG_INVALID_ENCODING_2_ADDR)
+
 #endif

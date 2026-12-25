@@ -9,7 +9,10 @@ decompiler outputs remain in the parent directory as reference.
 - `compat.h` -- Win32 includes, C89 type aliases, 64-bit helpers and
   compatibility macros.
 - `orig_globals.h` -- global data symbols relocated to the reconstructed
-  original image mapping.
+  original image mapping, with the user-visible message symbols redirected
+  to the English translations.
+- `english_messages.h` -- English translations of the original Japanese
+  command-line, error, progress and dialog messages.
 - `orig_protos.h` -- prototypes for the reconstructed application functions.
 - `orig_code.c` -- reconstructed application functions (`orig_main` and
   `sub_40xxxx`/`sub_41xxxx` routines) with 32-bit pointer-slot handling.
@@ -48,6 +51,11 @@ All archive modes (`/raw`, `/erisa`, `/bshf`, `/erisa_bshf`), passwords
 CLI error/help paths were checked against the original binary. Archives
 created by the reconstruction extract identically with the original tool
 and vice versa.
+
+All user-visible command-line, error, progress and dialog messages have
+been translated to English; see `english_messages.h`. Archive format data
+and internal identifiers are unchanged, so archive compatibility is
+preserved, but text output naturally differs from the original Japanese.
 
 For `/bshf` and `/erisa_bshf`, the final cipher block of the original
 program is padded from an uninitialized stack buffer (`sub_412E80`), so the
