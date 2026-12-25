@@ -1,0 +1,58 @@
+# noa32c reconstruction
+
+This directory contains a C89 reconstruction of the original
+`noa32c.exe` (ERISA archiver version 1.0c). The original binary and
+decompiler outputs remain in the parent directory as reference.
+
+## Source layout
+
+- `compat.h` -- Win32 includes, C89 type aliases, 64-bit helpers and
+  compatibility macros.
+- `orig_globals.h` -- global data symbols relocated to the reconstructed
+  original image mapping.
+- `orig_protos.h` -- prototypes for the reconstructed application functions.
+- `orig_code.c` -- reconstructed application functions (`orig_main` and
+  `sub_40xxxx`/`sub_41xxxx` routines) with 32-bit pointer-slot handling.
+- `orig_image.c` -- embedded original `.rdata`/`.data` image and startup
+  relocation/function-table patching.
+- `runtime.c` -- low-address bump allocator, heap API shims, collapsed
+  helper/destructor routines and the process entry wrapper.
+- `Makefile` -- MinGW-w64/gcc build.
+- `build_msvc6.bat` -- Visual C++ 6 (x86) build.
+
+## Building
+
+MinGW-w64/gcc from `noa32c_src`:
+
+```sh
+PATH="/c/msys64/mingw64/bin:$PATH"
+make
+```
+
+The result is `noa32c_rebuilt.exe`. The linker options place the program at
+`0x10000000` with a fixed image base; original data is mapped at
+`0x50000000`, while allocations come from a low-address arena starting at
+`0x20000000`. Keeping all pointer values below 4 GB makes the original
+32-bit pointer slots valid in the 64-bit build.
+
+Visual C++ 6 (x86):
+
+```bat
+build_msvc6.bat
+```
+
+## Compatibility notes
+
+All archive modes (`/raw`, `/erisa`, `/bshf`, `/erisa_bshf`), passwords
+(`/pass`, `/gp`), directory/list modes (`/d`, `/l`), extraction (`/x`) and
+CLI error/help paths were checked against the original binary. Archives
+created by the reconstruction extract identically with the original tool
+and vice versa.
+
+For `/bshf` and `/erisa_bshf`, the final cipher block of the original
+program is padded from an uninitialized stack buffer (`sub_412E80`), so the
+original itself is not deterministic for those trailing bytes. The
+reconstruction deterministically zero-fills that padding; the resulting
+archives are valid and cross-extract correctly, but the final encrypted
+padding block can differ from a particular original run. All other tested
+archive formats are byte-for-byte identical.
