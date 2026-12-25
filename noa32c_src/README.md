@@ -16,8 +16,12 @@ decompiler outputs remain in the parent directory as reference.
 - `orig_protos.h` -- prototypes for the reconstructed application functions.
 - `orig_code.c` -- reconstructed application functions (`orig_main` and
   `sub_40xxxx`/`sub_41xxxx` routines) with 32-bit pointer-slot handling.
-- `orig_image.c` -- embedded original `.rdata`/`.data` image and startup
-  relocation/function-table patching.
+- `orig_data.c` -- named strings and typed tables for the original static
+  `.rdata`/`.data` values that the application actually uses; unused CRT,
+  import-table and translated-Japanese message bytes are omitted.
+- `orig_image.c` -- startup setup that maps the low-address data region,
+  loads `orig_data.c`, installs English messages, relocates pointers and
+  wires the code address map.
 - `runtime.c` -- low-address bump allocator, heap API shims, collapsed
   helper/destructor routines and the process entry wrapper.
 - `Makefile` -- MinGW-w64/gcc build.

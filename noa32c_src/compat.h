@@ -157,5 +157,6 @@ int __cdecl sub_407620(_DWORD *this, int a2);
 void __cdecl sub_417820(_DWORD *this);
 void *__cdecl memset32(void *dst, unsigned int val, size_t count);
 void init_orig_image(void);
+void load_orig_data(void);
 
 #endif
