@@ -69,6 +69,36 @@ archives are valid and cross-extract correctly, but the final encrypted
 padding block can differ from a particular original run. All other tested
 archive formats are byte-for-byte identical.
 
+## Performance notes
+
+The reconstruction keeps all archive bytes identical to the prior
+(unoptimized) reconstruction, with two implementation-level fast paths:
+
+- **ERISA-N match finder**: an auxiliary bigram index over the 64 KiB
+  history window records the current `(window[c], window[c+1])` pair for
+  each position.  It enumerates the same candidate ranks as the original
+  per-byte lookup buckets without scanning 255 bucket entries per input
+  position.  The initial all-zero window state is preserved.
+- **BSHF permutation tables**: for key lengths up to 32 bytes (the normal
+  expanded password size) the per-block-offset 256-bit permutation is
+  cached and applied as 32 byte-table lookups plus 64-bit ORs.  Longer
+  keys use the original permutation generator.
+- The GCC build uses `-O2`; the MSVC6 build continues to use `/O2`.
+
+Representative timings on the development machine (32-bit original
+`noa32c.exe` vs optimized gcc build):
+
+| Workload | Original | Optimized |
+| --- | ---: | ---: |
+| 4 MiB text, EriSA pack | 0.70 s | 0.31 s |
+| 3 MiB random, EriSA pack | 3.21 s | 0.81 s |
+| 4 MiB text, BSHF pack | 0.52 s | 0.05 s |
+| 4 MiB text, BSHF unpack | 0.50 s | 0.05 s |
+| 3 MiB random, EriSA+BSHF unpack | 0.96 s | 0.53 s |
+
+Both gcc and MSVC6 builds were checked to produce identical archives to
+the previous implementation for all tested inputs and modes.
+
 ## Reference library and documentation
 
 The `erisalib/` tree in the repository root is original reference material

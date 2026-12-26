@@ -3,6 +3,226 @@
 #include "orig_globals.h"
 #include "orig_protos.h"
 
+/* Fast auxiliary bigram index for the ERISA-N match finder.  It mirrors the
+   original per-previous-byte lookup buckets: for each window position c
+   currently containing a pair (window[c], window[c+1]) it keeps a list of
+   positions ordered newest first.  Candidate ranks are derived from the
+   per-byte occurrence counters, so the encoder chooses exactly the same
+   match rank/length as the original scan while avoiding scanning stale or
+   first-byte-mismatching candidates. */
+static int          erisa_pair_head[65536];
+static int          erisa_pair_prev[65536];
+static int          erisa_pair_next[65536];
+static unsigned char erisa_pair_inlist[65536];
+static unsigned int erisa_pair_pos_occ[65536];
+static unsigned int erisa_pair_byte_count[256];
+static unsigned int erisa_pair_total;
+
+static void erisa_pair_reset(void)
+{
+  int i;
+  for (i = 0; i < 65536; ++i) {
+    erisa_pair_head[i] = -1;
+    erisa_pair_inlist[i] = 0;
+  }
+  for (i = 0; i < 256; ++i)
+    erisa_pair_byte_count[i] = 0;
+  erisa_pair_total = 0;
+  /* The original zero-filled lookup buckets initially refer to position 0
+     (window[0..] all zero), so expose the initial (0,0) pair at rank 1. */
+  erisa_pair_prev[0] = -1;
+  erisa_pair_next[0] = -1;
+  erisa_pair_pos_occ[0] = 0;
+  erisa_pair_inlist[0] = 1;
+  erisa_pair_head[0] = 0;
+}
+
+static void erisa_pair_unlink(int pos, int key)
+{
+  int pv = erisa_pair_prev[pos];
+  int nx = erisa_pair_next[pos];
+  if (pv >= 0)
+    erisa_pair_next[pv] = nx;
+  else
+    erisa_pair_head[key] = nx;
+  if (nx >= 0)
+    erisa_pair_prev[nx] = pv;
+  erisa_pair_inlist[pos] = 0;
+}
+
+static void erisa_pair_before_overwrite(int ctx, int pos)
+{
+  unsigned char *window;
+  int key;
+  if (!erisa_pair_inlist[pos])
+    return;
+  window = (unsigned char *)(unsigned long)(*(unsigned int *)(ctx + 80));
+  key = ((int)window[pos] << 8) | (int)window[(pos + 1) & 0xFFFF];
+  erisa_pair_unlink(pos, key);
+}
+
+static void erisa_pair_after_write(int ctx, int pos, unsigned char byt)
+{
+  unsigned char *window;
+  window = (unsigned char *)(unsigned long)(*(unsigned int *)(ctx + 80));
+  if (erisa_pair_total > 0) {
+    int prev = (pos - 1) & 0xFFFF;
+    int key = ((int)window[prev] << 8) | (int)byt;
+    int head = erisa_pair_head[key];
+    erisa_pair_prev[prev] = -1;
+    erisa_pair_next[prev] = head;
+    if (head >= 0)
+      erisa_pair_prev[head] = prev;
+    erisa_pair_head[key] = prev;
+    erisa_pair_inlist[prev] = 1;
+  }
+  {
+    unsigned int count = ++erisa_pair_byte_count[byt];
+    erisa_pair_pos_occ[pos] = count;
+  }
+  ++erisa_pair_total;
+}
+
+/* Cached BSHF block-permutation tables for the common <=32-byte key case.
+   For each block offset the original cipher derives a 256-bit permutation;
+   the table below turns that permutation into a byte-table lookup so a
+   32-byte block is transformed with 32 table lookups and 128 ORs. */
+static es_uint64 bshf_perm_table[32][32][256][4];
+static unsigned char bshf_perm_valid[32];
+static unsigned char bshf_perm_dir;
+
+static void bshf_perm_reset(void)
+{
+  int i;
+  for (i = 0; i < 32; ++i)
+    bshf_perm_valid[i] = 0;
+  bshf_perm_dir = 0;
+}
+
+static void bshf_perm_generate(const unsigned char *key, int key_len,
+                               int offset, unsigned char *seq)
+{
+  unsigned char used[32];
+  unsigned char s = 0;
+  int i, pos = offset;
+  memset(used, 0, sizeof(used));
+  for (i = 0; i < 256; ++i)
+  {
+    int byte;
+    unsigned char mask;
+    s = (unsigned char)(s + key[pos]);
+    ++pos;
+    if (pos >= key_len)
+      pos = 0;
+    byte = s >> 3;
+    mask = (unsigned char)(0x80 >> (s & 7));
+    while (used[byte] == 0xFF)
+    {
+      s = (unsigned char)(s + 8);
+      byte = s >> 3;
+    }
+    while (used[byte] & mask)
+    {
+      s = (unsigned char)(s + 1);
+      mask >>= 1;
+      if (mask == 0)
+      {
+        mask = 0x80;
+        s = (unsigned char)(s + 8);
+        byte = s >> 3;
+      }
+    }
+    used[byte] |= mask;
+    seq[i] = s;
+  }
+}
+
+static unsigned char *bshf_perm_prepare(int ctx, int dir, int offset)
+{
+  unsigned char seq[256];
+  unsigned char dest_of_src[256];
+  const unsigned char *key;
+  int key_len;
+  int i, j, v;
+  if (dir != bshf_perm_dir)
+  {
+    for (i = 0; i < 32; ++i)
+      bshf_perm_valid[i] = 0;
+    bshf_perm_dir = (unsigned char)dir;
+  }
+  if (!bshf_perm_valid[offset])
+  {
+    key = (const unsigned char *)(unsigned long)(*(unsigned int *)(ctx + 8));
+    key_len = *(int *)(ctx + 12);
+    bshf_perm_generate(key, key_len, offset, seq);
+    if (dir == 1)
+    {
+      for (i = 0; i < 256; ++i)
+        dest_of_src[seq[i]] = (unsigned char)i;
+    }
+    else
+    {
+      for (i = 0; i < 256; ++i)
+        dest_of_src[i] = seq[i];
+    }
+    for (j = 0; j < 32; ++j)
+    {
+      for (i = 0; i < 4; ++i)
+        bshf_perm_table[offset][j][0][i] = 0;
+      for (v = 1; v < 256; ++v)
+      {
+        unsigned int low = (unsigned int)v & (~(unsigned int)v + 1u);
+        int p = 0;
+        int src;
+        int dest;
+        int w, sh;
+        es_uint64 mask;
+        unsigned int x = low;
+        while ((x & 1u) == 0)
+        {
+          x >>= 1;
+          ++p;
+        }
+        src = j * 8 + (7 - p);
+        dest = dest_of_src[src];
+        w = dest >> 6;
+        sh = ((dest >> 3) & 7) * 8 + (7 - (dest & 7));
+        mask = ((es_uint64)1) << sh;
+        for (i = 0; i < 4; ++i)
+          bshf_perm_table[offset][j][v][i] =
+            bshf_perm_table[offset][j][v ^ (int)low][i];
+        bshf_perm_table[offset][j][v][w] |= mask;
+      }
+    }
+    bshf_perm_valid[offset] = 1;
+  }
+  return (unsigned char *)&bshf_perm_table[offset][0][0][0];
+}
+
+static int bshf_perm_apply(int ctx, int dir, int offset)
+{
+  unsigned char *tbl = bshf_perm_prepare(ctx, dir, offset);
+  unsigned char *ctxp = (unsigned char *)(unsigned long)ctx;
+  const unsigned char *in = ctxp + 56;
+  unsigned char *out = ctxp + 24;
+  es_uint64 o0 = 0, o1 = 0, o2 = 0, o3 = 0;
+  int j;
+  for (j = 0; j < 32; ++j)
+  {
+    const es_uint64 *e =
+      (const es_uint64 *)(tbl + ((j * 256 + (int)in[j]) * 32));
+    o0 |= e[0];
+    o1 |= e[1];
+    o2 |= e[2];
+    o3 |= e[3];
+  }
+  memcpy(out, &o0, 8);
+  memcpy(out + 8, &o1, 8);
+  memcpy(out + 16, &o2, 8);
+  memcpy(out + 24, &o3, 8);
+  return 256;
+}
+
 int __cdecl orig_main(int argc, int argv)
 {
   char v3;
@@ -3005,6 +3225,15 @@ int __thiscall sub_404BF0(_DWORD *this)
   int v11;
   int v12;
   int v13;
+  if ( this[3] <= 32 )
+  {
+    v2 = this[5];
+    v3 = this[3];
+    this[5] = v2 + 1;
+    if ( v2 + 1 >= v3 )
+      this[5] = 0;
+    return bshf_perm_apply((int)(unsigned long)this, 1, v2);
+  }
   v2 = this[5];
   v3 = this[3];
   v12 = v3;
@@ -3076,6 +3305,15 @@ int __thiscall sub_404CF0(_DWORD *this)
   int v12;
   int v13;
   int v14;
+  if ( this[3] <= 32 )
+  {
+    v2 = this[5];
+    v3 = this[3];
+    this[5] = v2 + 1;
+    if ( v2 + 1 >= v3 )
+      this[5] = 0;
+    return bshf_perm_apply((int)(unsigned long)this, 2, v2);
+  }
   v2 = this[5];
   v3 = this[3];
   v13 = v3;
@@ -12318,6 +12556,7 @@ _DWORD *__thiscall sub_411680(_DWORD *this, _BYTE *a2)
   }
   v20 = this[30];
   this[31] = 32;
+  bshf_perm_reset();
   this[9] = sub_4117D0;
   *(_DWORD *)(v20 + 20) = 0;
   return result;
@@ -12851,6 +13090,7 @@ _WORD *__thiscall sub_412220(int this, int a2)
   sub_422210(((unsigned char *)(unsigned long)(*(unsigned int *)(this + 88))), 0, 0x40400u);
   v10 = *(_DWORD *)(this + 92);
   *(_DWORD *)(this + 84) = 0;
+  erisa_pair_reset();
   if ( !v10 )
     *(_DWORD *)(this + 92) = eslHeapAllocate(0, 1568, 0);
   if ( !*(_DWORD *)(this + 96) )
@@ -13146,38 +13386,58 @@ unsigned int __thiscall sub_412570(int this, unsigned char *a2, unsigned int a3)
       }
       v85 = j;
     }
-    if ( (v12 & 1) == 0 )
-      goto LABEL_27;
-    v87 = 1;
-    m = *(_DWORD *)v90 - 1;
-    while ( 1 )
+    if ( (v12 & 1) != 0 )
     {
-      v15 = *(_DWORD *)(this + 80);
-      v16 = *(_DWORD *)(v90 + 4 * (unsigned char)m + 4);
-      if ( *(_BYTE *)(v15 + v16) != v11 )
-        break;
-      v17 = a3 - v82;
-      if ( a3 - v82 >= 0x100 )
-        v17 = 255;
-      v18 = *(_DWORD *)(this + 84);
-      if ( (unsigned short)(v18 - v16 - 1) < v17 )
-        v17 = (unsigned short)(v18 - v16 - 1);
-      for ( k = 0; k < (unsigned int)v17; ++k )
+      unsigned char *pair_window;
+      int pair_pos;
+      int pair_rank;
+      int pair_key;
+      int pair_prev_cnt;
+      int pair_cur;
+      int pair_limit;
+      int pair_dist;
+      int pair_idx;
+      int pair_k;
+      int pair_max;
+      pair_window = (unsigned char *)(unsigned long)(*(unsigned int *)(this + 80));
+      pair_cur = *(_DWORD *)(this + 84) & 0xFFFF;
+      if ( a3 - v82 >= 2 )
       {
-        v16 = (unsigned short)(v16 + 1);
-        if ( a2[k] != *(_BYTE *)(v15 + v16) )
-          break;
+        pair_prev_cnt = (int)erisa_pair_byte_count[v11];
+        pair_key = ((int)v11 << 8) | (int)a2[0];
+        pair_pos = erisa_pair_head[pair_key];
+        pair_max = (a3 - v82 >= 0x100) ? 0xFF : (int)(a3 - v82);
+        while ( pair_pos >= 0 )
+        {
+          pair_rank = pair_prev_cnt - (int)erisa_pair_pos_occ[pair_pos] + 1;
+          if ( pair_rank < 1 || pair_rank > 255 )
+            break;
+          pair_limit = (a3 - v82 >= 0x100) ? 0xFF : (int)(a3 - v82);
+          pair_dist = (unsigned short)(pair_cur - pair_pos - 1);
+          if ( pair_dist < pair_limit )
+            pair_limit = pair_dist;
+          if ( pair_limit >= 2 )
+          {
+            pair_idx = (pair_pos + 1) & 0xFFFF;
+            pair_k = 1;
+            while ( pair_k < pair_limit )
+            {
+              pair_idx = (pair_idx + 1) & 0xFFFF;
+              if ( a2[pair_k] != pair_window[pair_idx] )
+                break;
+              ++pair_k;
+            }
+            if ( v80 < pair_k )
+            {
+              v80 = pair_k;
+              v88 = pair_rank;
+              if ( v80 >= pair_max )
+                break;
+            }
+          }
+          pair_pos = erisa_pair_next[pair_pos];
+        }
       }
-      if ( v80 < k )
-      {
-        v80 = k;
-        v88 = v87;
-      }
-      v20 = ++v87 < 256;
-      --m;
-      if ( !v20 )
-        break;
-      v11 = v91;
     }
     if ( v80 < 2 )
     {
@@ -13278,6 +13538,7 @@ LABEL_27:
           v42 = *(_DWORD *)(this + 68);
           v43 = a2[v41];
           LOBYTE(v92) = v43;
+          erisa_pair_before_overwrite(this, *(_DWORD *)(this + 84) & 0xFFFF);
           *(_BYTE *)(v42 + this + 64) = v43;
           v44 = (unsigned char)v92;
           *(_DWORD *)(this + 68) = ((unsigned char)*(_DWORD *)(this + 68) + 1) & 3;
@@ -13293,6 +13554,7 @@ LABEL_27:
           *(_DWORD *)(this + 84) = v49;
           *(_BYTE *)(v49 + v50 - 1) = v43;
           *(_WORD *)(this + 86) = 0;
+          erisa_pair_after_write(this, (v49 - 1) & 0xFFFF, v43);
         }
         while ( v41 < v80 );
         v40 = v80;
@@ -13306,6 +13568,7 @@ LABEL_56:
       v51 = *(_DWORD *)(this + 68);
       v52 = *a2;
       LOBYTE(v93) = v52;
+      erisa_pair_before_overwrite(this, *(_DWORD *)(this + 84) & 0xFFFF);
       *(_BYTE *)(v51 + this + 64) = v52;
       v53 = (unsigned char)v93;
       v54 = (unsigned char)v93 << 8;
@@ -13326,6 +13589,7 @@ LABEL_56:
       ++v82;
       v63 = (short *)(v84 + 18);
       *(_WORD *)(this + 86) = 0;
+      erisa_pair_after_write(this, (v59 - 1) & 0xFFFF, v52);
       v90 = 0;
       if ( v62 != v53 )
       {
@@ -13527,6 +13791,7 @@ int __thiscall sub_412CB0(_DWORD *this, _BYTE *a2)
   }
   v19 = this[28];
   result = 0;
+  bshf_perm_reset();
   this[29] = 0;
   this[8] = sub_412E00;
   this[9] = sub_412E80;

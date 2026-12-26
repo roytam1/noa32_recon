@@ -1,5 +1,5 @@
 CC ?= gcc
-CFLAGS ?= -std=c89 -O1 -w -fno-strict-aliasing -fwrapv
+CFLAGS ?= -std=c89 -O2 -w -fno-strict-aliasing -fwrapv
 LDFLAGS ?= -Wl,--image-base,0x10000000 -Wl,--disable-dynamicbase
 LIBS ?= -lm -lkernel32 -luser32 -lgdi32 -lcomdlg32 -lcomctl32
 

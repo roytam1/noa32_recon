@@ -148,6 +148,10 @@ Key points:
   bit `s`.
 - Because the cipher is a pure bit permutation, encrypting and decrypting
   any full 32-byte block preserves the block's population count.
+- The reconstruction caches the generated permutation for key lengths up to
+  32 bytes and applies it through precomputed 32-byte contribution tables.
+  This is an optimization only; it computes the same permutation and output
+  bytes. Longer keys use the generator shown above.
 
 ## 1.3 Stream framing, padding, and use
 
@@ -407,6 +411,14 @@ window[(pos - 1) & 0xFFFF]`:
 
 `noa32c` enables only `efNemesis`, so steps 1–3 are active and run tokens
 are not generated.
+
+Implementation note: the reconstruction keeps an auxiliary index of current
+window positions for each bigram `(window[c], window[c+1])`, ordered newest
+first. Candidate ranks are derived from per-byte occurrence counters, so the
+encoder visits the same candidates, in the same order, with the same ranks as
+the original 255-entry bucket scan, without examining stale or
+first-byte-mismatching bucket slots. The initial zero-filled window state is
+represented by the initial `(0,0)` candidate at position 0.
 
 ### Cost decision
 
