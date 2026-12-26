@@ -56,6 +56,17 @@ CLI error/help paths were checked against the original binary. Archives
 created by the reconstruction extract identically with the original tool
 and vice versa.
 
+For EriSA modes the reconstruction intentionally improves compression using
+only existing ERISA-N encoder features: it enables the library's run-token
+path (`efRLNemesis`, flags `3`), extends matches through the decoder's
+existing overlapping-copy behavior when at least 8 additional bytes match,
+and uses fixed-point fractional cost estimates for token/literal decisions.
+The archive format, selectors, models and bitstream syntax are unchanged.
+Resulting EriSA archives differ from archives produced by the original
+encoder, but were verified to extract correctly with the original
+`noa32c.exe` and the reconstructed decoder; original archives still extract
+with the reconstruction.
+
 All user-visible command-line, error, progress and dialog messages have
 been translated to English; see `english_messages.h`. Archive format data
 and internal identifiers are unchanged, so archive compatibility is
@@ -66,13 +77,15 @@ program is padded from an uninitialized stack buffer (`sub_412E80`), so the
 original itself is not deterministic for those trailing bytes. The
 reconstruction deterministically zero-fills that padding; the resulting
 archives are valid and cross-extract correctly, but the final encrypted
-padding block can differ from a particular original run. All other tested
-archive formats are byte-for-byte identical.
+padding block can differ from a particular original run. `/raw` archives
+remain byte-for-byte identical to the original.
 
-## Performance notes
+## Performance and compression notes
 
-The reconstruction keeps all archive bytes identical to the prior
-(unoptimized) reconstruction, with two implementation-level fast paths:
+The reconstruction keeps the archive format unchanged while using the
+existing ERISA-N run/overlap paths and fractional cost estimates to improve
+EriSA compression. Two implementation-level fast paths also preserve the
+decoder/encoder behavior:
 
 - **ERISA-N match finder**: an auxiliary bigram index over the 64 KiB
   history window records the current `(window[c], window[c+1])` pair for
@@ -90,14 +103,30 @@ Representative timings on the development machine (32-bit original
 
 | Workload | Original | Optimized |
 | --- | ---: | ---: |
-| 4 MiB text, EriSA pack | 0.70 s | 0.31 s |
-| 3 MiB random, EriSA pack | 3.21 s | 0.81 s |
+| 4 MiB text, EriSA pack | 0.70 s | 0.33 s |
+| 3 MiB random, EriSA pack | 3.21 s | 0.84 s |
 | 4 MiB text, BSHF pack | 0.52 s | 0.05 s |
 | 4 MiB text, BSHF unpack | 0.50 s | 0.05 s |
 | 3 MiB random, EriSA+BSHF unpack | 0.96 s | 0.53 s |
 
-Both gcc and MSVC6 builds were checked to produce identical archives to
-the previous implementation for all tested inputs and modes.
+Representative archive-size changes from the encoder ratio tuning compared
+with the previous reconstruction (`/r /erisa`):
+
+| Test input | Previous | Current | Change |
+| --- | ---: | ---: | ---: |
+| 64.5 KiB long runs | 601 | 477 | -20.6% |
+| 68 KiB mixed byte runs | 598 | 498 | -16.7% |
+| 200 KiB sparse periodic data | 2483 | 2259 | -9.0% |
+| 250 KiB period-5 data | 568 | 528 | -7.0% |
+| 200 KiB AB-alternating data | 519 | 487 | -6.2% |
+| `noa32c.exe` (180 KiB) | 86707 | 86367 | -0.39% |
+| 4 MiB text corpus | 509585 | 509517 | -0.01% |
+| 3 MiB incompressible random data | 3297823 | 3297823 | 0.0% |
+
+Both gcc and MSVC6 builds were checked to produce identical archives for
+the tested corpus, and all new EriSA archives were verified to extract
+correctly with the original `noa32c.exe`, including `/erisa_bshf` with
+passwords, directory archives and edge/fuzz inputs.
 
 ## Reference library and documentation
 

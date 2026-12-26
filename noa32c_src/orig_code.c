@@ -3,6 +3,68 @@
 #include "orig_globals.h"
 #include "orig_protos.h"
 
+/* Encoder-only ratio heuristics.  They use existing ERISA-N run tokens and
+   decoder-supported overlapping matches; the archive format is unchanged.
+   The fixed-point Q8 cost helper replaces the original integer bit-cost
+   estimate in token/literal decisions without changing model updates. */
+#define ERISA_RUN_MIN_LEN 8
+#define ERISA_OVERLAP_MIN_EXT 8
+static const unsigned char erisa_log2_q8[256] = {
+  0, 1, 3, 4, 6, 7, 9, 10, 11, 13, 14, 16, 17, 18, 20, 21,
+  22, 24, 25, 26, 28, 29, 30, 32, 33, 34, 36, 37, 38, 40, 41, 42,
+  44, 45, 46, 47, 49, 50, 51, 52, 54, 55, 56, 57, 59, 60, 61, 62,
+  63, 65, 66, 67, 68, 69, 71, 72, 73, 74, 75, 77, 78, 79, 80, 81,
+  82, 84, 85, 86, 87, 88, 89, 90, 92, 93, 94, 95, 96, 97, 98, 99,
+  100, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 116, 117,
+  118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133,
+  134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149,
+  150, 151, 152, 153, 154, 155, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164,
+  165, 166, 167, 168, 169, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 178,
+  179, 180, 181, 182, 183, 184, 185, 185, 186, 187, 188, 189, 190, 191, 192, 192,
+  193, 194, 195, 196, 197, 198, 198, 199, 200, 201, 202, 203, 203, 204, 205, 206,
+  207, 208, 208, 209, 210, 211, 212, 212, 213, 214, 215, 216, 216, 217, 218, 219,
+  220, 220, 221, 222, 223, 224, 224, 225, 226, 227, 228, 228, 229, 230, 231, 231,
+  232, 233, 234, 234, 235, 236, 237, 238, 238, 239, 240, 241, 241, 242, 243, 244,
+  244, 245, 246, 247, 247, 248, 249, 249, 250, 251, 252, 252, 253, 254, 255, 255
+};
+static int erisa_ilog2_16(unsigned int x)
+{
+  int n = 0;
+  if ( x & 0xFF00u ) { n += 8; x >>= 8; }
+  if ( x & 0x00F0u ) { n += 4; x >>= 4; }
+  if ( x & 0x000Cu ) { n += 2; x >>= 2; }
+  if ( x & 0x0002u ) { n += 1; }
+  return n;
+}
+static int erisa_cost_q8_weight(unsigned int total, unsigned int weight)
+{
+  unsigned int mt, mw, q;
+  int et, ew, e;
+  if ( weight >= total )
+    return 0;
+  et = erisa_ilog2_16(total);
+  ew = erisa_ilog2_16(weight);
+  e = et - ew;
+  mt = total << (14 - et);
+  mw = weight << (14 - ew);
+  if ( mt < mw )
+  {
+    mt <<= 1;
+    --e;
+  }
+  q = (mt << 8) / mw;
+  if ( q > 511 )
+    q = 511;
+  return e * 256 + (int)erisa_log2_q8[q - 256];
+}
+static int erisa_cost_q8_model(unsigned int *model, short sym)
+{
+  int idx = sub_404AB0((int)model, sym);
+  if ( idx < 0 )
+    return 0;
+  return erisa_cost_q8_weight(*model, LOWORD(model[idx + 4]));
+}
+
 /* Fast auxiliary bigram index for the ERISA-N match finder.  It mirrors the
    original per-previous-byte lookup buckets: for each window position c
    currently containing a pair (window[c], window[c+1]) it keeps a list of
@@ -8408,7 +8470,7 @@ LABEL_85:
       v51 = -1;
       *(_DWORD *)(this + 124) = v12;
       sub_411A50(v12, v13);
-      sub_412220(*(_DWORD *)(this + 124), 1);
+      sub_412220(*(_DWORD *)(this + 124), 3);
       *(_DWORD *)(this + 108) = v7;
       return 0;
     case 1073741824:
@@ -8450,7 +8512,7 @@ LABEL_85:
   v51 = -1;
   *(_DWORD *)(this + 124) = v20;
   sub_411A70(v20, v21);
-  sub_412220(*(_DWORD *)(this + 124), 1);
+  sub_412220(*(_DWORD *)(this + 124), 3);
   *(_DWORD *)(this + 108) = v7;
   return 0;
 }
@@ -13414,18 +13476,28 @@ unsigned int __thiscall sub_412570(int this, unsigned char *a2, unsigned int a3)
             break;
           pair_limit = (a3 - v82 >= 0x100) ? 0xFF : (int)(a3 - v82);
           pair_dist = (unsigned short)(pair_cur - pair_pos - 1);
-          if ( pair_dist < pair_limit )
-            pair_limit = pair_dist;
-          if ( pair_limit >= 2 )
+          if ( pair_limit >= 2 && pair_dist >= 1 )
           {
             pair_idx = (pair_pos + 1) & 0xFFFF;
             pair_k = 1;
-            while ( pair_k < pair_limit )
+            while ( pair_k < pair_limit && pair_k < pair_dist )
             {
               pair_idx = (pair_idx + 1) & 0xFFFF;
               if ( a2[pair_k] != pair_window[pair_idx] )
                 break;
               ++pair_k;
+            }
+            if ( pair_k >= pair_dist &&
+                 pair_limit - pair_dist >= ERISA_OVERLAP_MIN_EXT )
+            {
+              while ( pair_k < pair_limit )
+              {
+                if ( a2[pair_k] != a2[pair_k - pair_dist] )
+                  break;
+                ++pair_k;
+              }
+              if ( pair_k - pair_dist < ERISA_OVERLAP_MIN_EXT )
+                pair_k = pair_dist;
             }
             if ( v80 < pair_k )
             {
@@ -13442,31 +13514,31 @@ unsigned int __thiscall sub_412570(int this, unsigned char *a2, unsigned int a3)
     if ( v80 < 2 )
     {
 LABEL_27:
-      if ( v85 < 2 )
+      if ( v85 < ERISA_RUN_MIN_LEN )
         goto LABEL_56;
     }
     v87 = 0;
-    v21 = sub_4049D0(v7, -1);
+    v21 = erisa_cost_q8_model(v7, -1);
     if ( v7 != i + 4 )
-      v21 += sub_4049D0(i + 4, -1);
+      v21 += erisa_cost_q8_model(i + 4, -1);
     if ( v80 < 2 )
     {
       v23 = 0x7FFFFFFF;
     }
     else
     {
-      v22 = sub_4049D0(((unsigned int *)(unsigned long)(*(unsigned int *)(this + 96))), (unsigned char)v88);
-      v23 = v21 + sub_4049D0(((unsigned int *)(unsigned long)(*(unsigned int *)(this + 92))), (unsigned char)v80) + v22;
+      v22 = erisa_cost_q8_model(((unsigned int *)(unsigned long)(*(unsigned int *)(this + 96))), (unsigned char)v88);
+      v23 = v21 + erisa_cost_q8_model(((unsigned int *)(unsigned long)(*(unsigned int *)(this + 92))), (unsigned char)v80) + v22;
     }
     v90 = v23;
-    if ( v85 < 2 )
+    if ( v85 < ERISA_RUN_MIN_LEN )
     {
       v25 = 0x7FFFFFFF;
     }
     else
     {
-      v24 = sub_4049D0(((unsigned int *)(unsigned long)(*(unsigned int *)(this + 96))), 0);
-      v25 = v21 + sub_4049D0(((unsigned int *)(unsigned long)(*(unsigned int *)(this + 100))), (unsigned char)v85) + v24;
+      v24 = erisa_cost_q8_model(((unsigned int *)(unsigned long)(*(unsigned int *)(this + 96))), 0);
+      v25 = v21 + erisa_cost_q8_model(((unsigned int *)(unsigned long)(*(unsigned int *)(this + 100))), (unsigned char)v85) + v24;
     }
     if ( v25 <= v23 )
     {
@@ -13501,16 +13573,16 @@ LABEL_27:
       v35 = v34;
       v86[v33 - 1] = v34;
       v28 = v33 & 3;
-      if ( (sub_404AB0((int)v31, v34) & 0x80000000) != 0 )
+      v36 = sub_404AB0((int)v31, v34);
+      if ( v36 < 0 )
       {
-        v37 = sub_4049D0(v31, -1);
+        v37 = erisa_cost_q8_model(v31, -1);
         v38 = v37 + v87;
-        v87 = sub_4049D0(i + 4, v35) + v38;
+        v87 = erisa_cost_q8_model(i + 4, v35) + v38;
       }
       else
       {
-        v36 = sub_4049D0(v31, v35);
-        v87 += v36;
+        v87 += erisa_cost_q8_weight(*v31, LOWORD(v31[v36 + 4]));
       }
     }
     if ( v87 >= v90 )

@@ -182,10 +182,11 @@ the encrypted payload and is not part of the cipher stream.
 
 # 2. EriSA Compression
 
-The archiver uses the **ERISA-N** variant of the library codec, selected by
-`PrepareToEncodeERISANCode()` with its default flags `efNemesis` (`0x0001`)
-and decoded by `PrepareToDecodeERISANCode()`. EriSA is a combined LZ/context
-model and adaptive arithmetic coder. It maintains:
+The original archiver passes `efNemesis` (`0x0001`) to its encoder and decodes
+with `PrepareToDecodeERISANCode()`. The reconstruction passes `efRLNemesis`
+(`0x0003`) so the existing run-token path is also enabled; both streams use
+the same format and decoder. EriSA is a combined LZ/context model and
+adaptive arithmetic coder. It maintains:
 
 1. A 64 KiB sliding history window and a per-byte phrase lookup table for
    finding previous occurrences of a phrase.
@@ -197,10 +198,11 @@ model and adaptive arithmetic coder. It maintains:
    (`m_pPhraseLenProb`), and run length (`m_pRunLenProb`).
 4. A 16-bit-range arithmetic coder with a carry-safe MSB-first bit writer.
 
-The encoder is initialized by `sub_412220(..., 1)` and called in input
-chunks through `sub_412570`; `sub_412C40` is `FinishERISACode`, which
-finalizes the arithmetic bitstream. The decoder state is initialized by
-`sub_410F40` and decoded by `sub_411260`.
+The original encoder is initialized by `sub_412220(..., 1)`; the
+reconstruction passes `3` so phrase and run paths are both active. The
+encoder is called in input chunks through `sub_412570`; `sub_412C40` is
+`FinishERISACode`, which finalizes the arithmetic bitstream. The decoder
+state is initialized by `sub_410F40` and decoded by `sub_411260`.
 
 The ERISA-N encoding flags exposed by the library are:
 
@@ -211,9 +213,11 @@ The ERISA-N encoding flags exposed by the library are:
 | `efRunLength` | `0x0002` | Enable run tokens repeating the previous byte. |
 | `efRLNemesis` | `0x0003` | Both phrase and run modes. |
 
-`noa32c` always passes `1` (`efNemesis`), so phrase matches are enabled and
-the run path is not used for compression; the decoder still understands
-selector value `0` for compatibility.
+The original `noa32c` always passes `1` (`efNemesis`), so its encoder emits
+only phrase matches and never uses selector `0`. The reconstruction passes
+`3` (`efRLNemesis`) and emits the existing selector-0 run tokens when they
+reduce the estimated cost. Both selectors use the same bitstream syntax and
+models, and the original decoder already understands selector `0`.
 
 ## 2.1 Adaptive frequency model node
 
@@ -355,10 +359,11 @@ State fields (`this` is the context object):
 - `+64..67`: 4-byte history ring.
 - `+68`: history ring write index (`0..3`).
 - `+72`: context arena pointer.
-- `+76`: ERISA-N flags (`m_dwERISAFlags`); the archive encoder passes `1`:
+- `+76`: ERISA-N flags (`m_dwERISAFlags`):
   - bit 0 (`efNemesis`, `1`) enables phrase/LZ match search;
-  - bit 1 (`efRunLength`, `2`) enables the optional run path (not enabled
-    by `noa32c`'s archive encoder; `efSimple=0`, `efRLNemesis=3`).
+  - bit 1 (`efRunLength`, `2`) enables the optional run path.
+  The original archive encoder passes `1`; the reconstruction passes `3`
+  (`efRLNemesis`) to use both existing paths.
 - `+80`: 64 KiB circular window (`m_pNemesisBuf`, `uint8_t[65536]`).
 - `+84`: next window position (`m_nNemesisIndex`, low 16 bits used for
   addressing).
@@ -400,8 +405,16 @@ window[(pos - 1) & 0xFFFF]`:
    slots may have been overwritten in the ring, stop immediately if
    `window[cand] != previous_byte`.
    - Compare `input[0..]` against `window[cand + 1 ..]`.
-   - Limit the match length to `min(255, remaining_input, (pos - cand - 1)
-     & 0xFFFF)`, so the match never overlaps the current position.
+   - The original encoder limits the match to `min(255, remaining_input,
+     (pos - cand - 1) & 0xFFFF)`, so original matches never overlap the
+     current position.
+   - The reconstruction can extend a match past that distance using the
+     decoder's overlapping-copy behavior: once the first `distance` bytes
+     match, if at least 8 more bytes are available it compares
+     `input[k]` with `input[k - distance]` up to the same 255/remaining
+     limit. The extended length is kept only if the overlap adds at least
+     8 bytes; otherwise the length stays at `distance`. The original
+     decoder supports this existing LZ-copy behavior.
    - Keep the longest match (strictly longer replaces the previous one);
      record its length `len` and candidate rank `rank` (`1..255`).
 3. A phrase match is considered only when `len >= 2`.
@@ -409,8 +422,9 @@ window[(pos - 1) & 0xFFFF]`:
    255 input bytes equal to `previous_byte`; selector `0` denotes that run
    and its length is coded instead of a phrase match length.
 
-`noa32c` enables only `efNemesis`, so steps 1–3 are active and run tokens
-are not generated.
+The original encoder enables only phrase matching. The reconstruction
+enables both phrase and run paths and requires a run length of at least 8
+(`ERISA_RUN_MIN_LEN`) before considering a run token.
 
 Implementation note: the reconstruction keeps an auxiliary index of current
 window positions for each bigram `(window[c], window[c+1])`, ordered newest
@@ -423,8 +437,11 @@ represented by the initial `(0,0)` candidate at position 0.
 ### Cost decision
 
 The encoder compares estimated coding costs before choosing between a
-phrase/run token and one literal. Costs are `AccumulateProb` bit estimates
-(`ceil(log2(T/F))`), not exact arithmetic-code lengths:
+phrase/run token and one literal. The original uses integer `AccumulateProb`
+estimates (`ceil(log2(T/F))`, zero when `F >= T`). The reconstruction uses an
+encoder-only fixed-point Q8 approximation of `log2(T/F)` (1/256-bit units via
+a lookup table), keeping the same model updates and token syntax. Costs are
+not exact arithmetic-code lengths:
 
 - `escape_cost = bit_cost(current_context_node, -1)`; if the context node
   is not the root, add `bit_cost(root, -1)` as a second escape.
@@ -439,7 +456,8 @@ phrase/run token and one literal. Costs are `AccumulateProb` bit estimates
 
 Selection in `ERISAEncodeContext::EncodeERISANCodeBytes`:
 
-- If no candidate reaches length 2, emit a literal.
+- If no phrase candidate reaches length 2 (and no enabled run reaches its
+  minimum length), emit a literal.
 - Otherwise compare literal cost with token cost:
   - if `literal_cost >= token_cost`, choose the token (ties favor the
     token);
